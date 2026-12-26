@@ -1,0 +1,21 @@
+# Swift Package Manager / Build artifacts
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+
+# macOS / IDE
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Packaged releases & local configs
+*.zip
+*.dmg
+*.app
+config.json
+events.json
