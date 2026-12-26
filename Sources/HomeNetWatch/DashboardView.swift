@@ -1435,6 +1435,18 @@ struct SettingsTabView: View {
 
             Section("中兴主路由设备与信号同步") {
                 Toggle("自动拉取全屋在线设备、信号强度与 PoE 功耗", isOn: $form.draft.routerSyncEnabled)
+                LabeledContent("路由器管理地址") {
+                    TextField("", text: $form.draft.routerHost, prompt: Text("例如 http://192.168.5.1 或留空沿用网关 IP"))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 340)
+                }
+                .disabled(!form.draft.routerSyncEnabled)
+                LabeledContent("管理账号") {
+                    TextField("", text: $form.draft.routerUsername, prompt: Text("默认 admin"))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 200)
+                }
+                .disabled(!form.draft.routerSyncEnabled)
                 LabeledContent("路由器管理密码") {
                     SecureField("", text: $form.draft.routerPassword, prompt: Text("输入主路由管理密码"))
                         .textFieldStyle(.roundedBorder)
@@ -1454,11 +1466,32 @@ struct SettingsTabView: View {
                     Stepper("弱信号告警阈值：\(form.draft.weakSignalAlertDbm) dBm", value: $form.draft.weakSignalAlertDbm, in: -92 ... -65, step: 1)
                     Stepper("持续时长触发：\(form.draft.weakSignalAlertMinutes) 分钟", value: $form.draft.weakSignalAlertMinutes, in: 1 ... 30, step: 1)
                 }
-                HStack {
+                HStack(spacing: 10) {
                     Button("立即测试同步") {
                         engine.saveConfig(form.draft)
                     }
                     .disabled(!form.draft.routerSyncEnabled)
+
+                    Button("自动导入全部副路由节点") {
+                        Task {
+                            let host = AppConfig.normalizeRouterHost(form.draft.routerHost.isEmpty ? form.draft.gatewayIP : form.draft.routerHost)
+                            let res = await ZTERouterClient.fetchTelemetry(
+                                gatewayIP: host,
+                                username: form.draft.routerUsername,
+                                password: form.draft.routerPassword
+                            )
+                            if case .success(let t) = res {
+                                form.draft.nodes = engine.buildNodesFromDiscovery(
+                                    gatewayIP: form.draft.gatewayIP,
+                                    gatewayMAC: form.draft.expectedGatewayMAC,
+                                    telemetry: t
+                                )
+                                engine.saveConfig(form.draft)
+                            }
+                        }
+                    }
+                    .disabled(!form.draft.routerSyncEnabled || form.draft.routerPassword.isEmpty)
+
                     Text(engine.routerSyncStatus)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1475,6 +1508,13 @@ struct SettingsTabView: View {
                     TextField("", text: $form.draft.expectedGatewayMAC, prompt: Text("例如 aa:bb:cc:dd:ee:ff"))
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 260)
+                }
+                Button("自动识别本机当前网关与 MAC") {
+                    Task {
+                        let (gw, mac) = await engine.detectCurrentNetwork()
+                        if let gw { form.draft.gatewayIP = gw }
+                        if let mac { form.draft.expectedGatewayMAC = mac }
+                    }
                 }
                 Stepper("告警防刷屏冷却：\(form.draft.alertCooldownSeconds) 秒", value: $form.draft.alertCooldownSeconds, in: 30...3600, step: 30)
             }
@@ -1682,7 +1722,10 @@ struct SettingsTabView: View {
 
             Section {
                 HStack {
-                    Button("恢复默认全屋拓扑") {
+                    Button("打开快速配置向导") {
+                        AppDelegate.shared?.showOnboardingWindow(engine: engine)
+                    }
+                    Button("恢复默认配置") {
                         form.draft = AppConfig()
                     }
                     Spacer()

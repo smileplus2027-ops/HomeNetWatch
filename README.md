@@ -34,50 +34,41 @@
 
 ---
 
-## 环境要求
+## 快速安装（推荐 · 无需编译，开箱即用）
 
-- **macOS 14.0 (Sonoma) 及以上**（Apple Silicon / Intel 均可编译）
-- 已安装 Xcode 或 Apple Command Line Tools（`xcode-select --install`）
+1. 前往 [GitHub Releases](https://github.com/smileplus2027-ops/HomeNetWatch/releases/latest) 下载最新的 `HomeNetWatch-v1.3.0-arm64.zip`；
+2. 解压后将 **`HomeNetWatch.app`** 拖入 **`/Applications`（应用程序）**；
+3. 因个人开源项目未做 Apple 付费公证，首次运行前在终端执行一次放行命令：
+   ```bash
+   xattr -cr /Applications/HomeNetWatch.app
+   ```
+4. 双击打开 **`HomeNetWatch`**，首次启动会自动弹出 **「快速配置向导」**：
+   - 自动识别当前主路由网关 IP 与 MAC（开启 ARP 冲突防护）；
+   - 如使用中兴星云/巡天主路由，直接粘贴路由器管理地址、输入管理账号与密码，点 **「测试并自动发现节点」** 即可一键导入全屋副路由；
+   - 其他品牌路由器可直接点 **「跳过登录，仅通用监控」**，照常享受全网 Ping/延迟趋势、ARP 冲突哨兵、MTU/DNS/Wi-Fi 深度巡检与飞书/Webhook 告警！
 
 ---
 
-## 一键编译与安装
+## 从源码编译（开发者可选）
+
+- **环境要求**：macOS 14.0 (Sonoma) 及以上，已安装 Xcode 或 Command Line Tools（`xcode-select --install`）。
 
 ```bash
 git clone https://github.com/smileplus2027-ops/HomeNetWatch.git
 cd HomeNetWatch
 chmod +x scripts/build_app.sh scripts/make_icon.swift
 ./scripts/build_app.sh
-```
-
-脚本会自动完成以下全部流程：
-1. Release 模式编译原生可执行文件；
-2. 矢量渲染并打包 `.icns` 应用图标；
-3. 组装 `/Applications/HomeNetWatch.app` 并执行本地 Ad-hoc 签名；
-4. 写入 `~/Library/LaunchAgents/com.smileplus.HomeNetWatch.plist` 配置开机自启。
-
-启动应用：
-
-```bash
 open /Applications/HomeNetWatch.app
 ```
 
-> 若从 GitHub Releases 直接下载预编译的 `.app`，因未做 Apple 付费开发者公证，首次运行前请执行一次：
-> ```bash
-> xattr -cr /Applications/HomeNetWatch.app
-> ```
-
 ---
 
-## 首次使用配置
+## 进阶配置（飞书 / Webhook 告警）
 
-1. 打开顶部菜单栏图标 → **「打开主控台」** → **「配置与通知」**；
-2. **监控节点与 ARP 哨兵**：按你的实际网段修改主路由 IP（如 `192.168.1.1`）、预期主路由 MAC 及各副路由节点 IP；
-3. **中兴主路由设备同步（可选）**：开启同步并填写路由器管理员密码（仅保存在本机 `~/Library/Application Support/HomeNetWatch/config.json`，不上传任何第三方服务器）；
-4. **远程告警推送（可选）**：
-   - 推荐使用 **「自定义 Webhook」**（在电脑端飞书群添加「自定义机器人」复制 Webhook 链接粘贴即可，也兼容企业微信与钉钉）；
-   - 也支持 **「飞书应用机器人」**（填写自建应用 `App ID`、`App Secret` 及接收者 ID）。
-5. 点击底部 **「保存并立即生效」**。
+打开顶部菜单栏图标 → **「打开主控台」** → **「配置与通知」**：
+- **自定义 Webhook（推荐）**：在电脑端飞书群添加「自定义机器人」复制 Webhook 链接粘贴即可（支持可选 HMAC-SHA256 签名校验，也兼容企业微信与钉钉）；
+- **飞书应用机器人**：填写已发布的企业自建应用 `App ID`、`App Secret` 与接收者 ID（支持一键拉取机器人所在群）；
+- **开机自启**：内置 `LaunchAgent` 开关，一键随 Mac 开机在菜单栏静默启动。
 
 ---
 

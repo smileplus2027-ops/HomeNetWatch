@@ -160,10 +160,17 @@ enum ZTERouterClient {
         }
     }
 
-    static func fetchTelemetry(gatewayIP: String, password: String) async -> Result<RouterTelemetry, ClientError> {
+    private static func buildBaseURL(from routerAddress: String) -> URL? {
+        let host = AppConfig.normalizeRouterHost(routerAddress)
+        guard !host.isEmpty else { return nil }
+        return URL(string: "http://\(host)")
+    }
+
+    static func fetchTelemetry(gatewayIP: String, username: String = "admin", password: String) async -> Result<RouterTelemetry, ClientError> {
         let pwd = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "admin" : username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pwd.isEmpty else { return .failure(.missingPassword) }
-        guard let baseURL = URL(string: "http://\(gatewayIP)") else { return .failure(.invalidURL) }
+        guard let baseURL = buildBaseURL(from: gatewayIP) else { return .failure(.invalidURL) }
 
         // Isolated ephemeral session automatically has its own in-memory HTTPCookieStorage
         let sessionCfg = URLSessionConfiguration.ephemeral
@@ -197,7 +204,8 @@ enum ZTERouterClient {
             var loginReq = URLRequest(url: loginURL)
             loginReq.httpMethod = "POST"
             loginReq.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-            let formBody = "Username=admin&Password=\(hashedPwd)&action=login&Frm_Logintoken=&captchaCode=&_sessionTOKEN=\(sessionToken)"
+            let encUser = user.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? user
+            let formBody = "Username=\(encUser)&Password=\(hashedPwd)&action=login&Frm_Logintoken=&captchaCode=&_sessionTOKEN=\(sessionToken)"
             loginReq.httpBody = formBody.data(using: .utf8)
 
             let (loginData, _) = try await session.data(for: loginReq)
@@ -394,10 +402,11 @@ enum ZTERouterClient {
 
     // MARK: - Authenticated Write Helper
 
-    private static func createLoggedInSession(gatewayIP: String, password: String) async -> Result<(URLSession, URL, String), ClientError> {
+    private static func createLoggedInSession(gatewayIP: String, username: String = "admin", password: String) async -> Result<(URLSession, URL, String), ClientError> {
         let pwd = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "admin" : username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pwd.isEmpty else { return .failure(.missingPassword) }
-        guard let baseURL = URL(string: "http://\(gatewayIP)") else { return .failure(.invalidURL) }
+        guard let baseURL = buildBaseURL(from: gatewayIP) else { return .failure(.invalidURL) }
 
         let sessionCfg = URLSessionConfiguration.ephemeral
         sessionCfg.timeoutIntervalForRequest = 8
@@ -428,7 +437,8 @@ enum ZTERouterClient {
             var loginReq = URLRequest(url: loginURL)
             loginReq.httpMethod = "POST"
             loginReq.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-            loginReq.httpBody = "Username=admin&Password=\(hashedPwd)&action=login&Frm_Logintoken=&captchaCode=&_sessionTOKEN=\(sessionToken)".data(using: .utf8)
+            let encUser = user.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? user
+            loginReq.httpBody = "Username=\(encUser)&Password=\(hashedPwd)&action=login&Frm_Logintoken=&captchaCode=&_sessionTOKEN=\(sessionToken)".data(using: .utf8)
 
             let (loginData, _) = try await session.data(for: loginReq)
             var activeToken = sessionToken
@@ -477,8 +487,8 @@ enum ZTERouterClient {
 
     // MARK: - Update Router MESH Roaming Threshold
 
-    static func updateMeshRoamConfig(gatewayIP: String, password: String, config: MeshRoamConfig) async -> (Bool, String) {
-        let loginRes = await createLoggedInSession(gatewayIP: gatewayIP, password: password)
+    static func updateMeshRoamConfig(gatewayIP: String, username: String = "admin", password: String, config: MeshRoamConfig) async -> (Bool, String) {
+        let loginRes = await createLoggedInSession(gatewayIP: gatewayIP, username: username, password: password)
         guard case .success(let (session, baseURL, fallbackToken)) = loginRes else {
             if case .failure(let err) = loginRes { return (false, err.localizedDescription) }
             return (false, "登录主路由失败")
@@ -515,11 +525,11 @@ enum ZTERouterClient {
 
     // MARK: - Force Client Deauth Kick & Auto-Unblock (4s hold)
 
-    static func kickDeviceToRoam(gatewayIP: String, password: String, targetMAC: String, holdSeconds: Double = 4.0) async -> (Bool, String) {
+    static func kickDeviceToRoam(gatewayIP: String, username: String = "admin", password: String, targetMAC: String, holdSeconds: Double = 4.0) async -> (Bool, String) {
         guard let normMAC = MACNormalizer.normalize(targetMAC) else {
             return (false, "目标设备 MAC 格式无效")
         }
-        let loginRes = await createLoggedInSession(gatewayIP: gatewayIP, password: password)
+        let loginRes = await createLoggedInSession(gatewayIP: gatewayIP, username: username, password: password)
         guard case .success(let (session, baseURL, _)) = loginRes else {
             if case .failure(let err) = loginRes { return (false, err.localizedDescription) }
             return (false, "登录主路由失败")

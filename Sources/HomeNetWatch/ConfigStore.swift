@@ -28,9 +28,8 @@ final class ConfigStore {
     func loadConfig() -> AppConfig {
         guard let data = try? Data(contentsOf: configURL),
               let cfg = try? decoder.decode(AppConfig.self, from: data) else {
-            let defaults = AppConfig()
-            saveConfig(defaults)
-            return defaults
+            // Fresh install: return default config with hasCompletedOnboarding = false (do not write yet until wizard completes)
+            return AppConfig()
         }
         return cfg
     }

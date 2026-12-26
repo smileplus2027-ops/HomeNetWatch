@@ -94,6 +94,7 @@ enum FeishuReceiveIdType: String, Codable, CaseIterable, Identifiable, Sendable 
 }
 
 struct AppConfig: Codable, Equatable, Sendable {
+    var hasCompletedOnboarding: Bool = false
     var fastIntervalSeconds: Int = 15
     var deepIntervalMinutes: Int = 10
     var gatewayIP: String = "192.168.1.1"
@@ -111,6 +112,8 @@ struct AppConfig: Codable, Equatable, Sendable {
     var webhookSecret: String = ""
     var alertCooldownSeconds: Int = 300
     var routerSyncEnabled: Bool = false
+    var routerHost: String = ""
+    var routerUsername: String = "admin"
     var routerPassword: String = ""
     var routerSyncIntervalSeconds: Int = 30
     var weakSignalThresholdDbm: Int = -72
@@ -119,11 +122,33 @@ struct AppConfig: Codable, Equatable, Sendable {
     var weakSignalAlertMinutes: Int = 2
     var nodes: [MonitoredNode] = AppConfig.defaultNodes
 
+    var effectiveRouterHost: String {
+        let cleaned = Self.normalizeRouterHost(routerHost)
+        return cleaned.isEmpty ? gatewayIP : cleaned
+    }
+
+    static func normalizeRouterHost(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        if !s.contains("://") {
+            s = "http://\(s)"
+        }
+        if let url = URL(string: s), let host = url.host, !host.isEmpty {
+            if let port = url.port {
+                return "\(host):\(port)"
+            }
+            return host
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppConfig()
+        // If upgrading from an older config.json that didn't have hasCompletedOnboarding, treat as already configured
+        hasCompletedOnboarding = try c.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? true
         fastIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .fastIntervalSeconds) ?? d.fastIntervalSeconds
         deepIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .deepIntervalMinutes) ?? d.deepIntervalMinutes
         gatewayIP = try c.decodeIfPresent(String.self, forKey: .gatewayIP) ?? d.gatewayIP
@@ -147,6 +172,8 @@ struct AppConfig: Codable, Equatable, Sendable {
         }
         alertCooldownSeconds = try c.decodeIfPresent(Int.self, forKey: .alertCooldownSeconds) ?? d.alertCooldownSeconds
         routerSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .routerSyncEnabled) ?? d.routerSyncEnabled
+        routerHost = try c.decodeIfPresent(String.self, forKey: .routerHost) ?? d.routerHost
+        routerUsername = try c.decodeIfPresent(String.self, forKey: .routerUsername) ?? d.routerUsername
         routerPassword = try c.decodeIfPresent(String.self, forKey: .routerPassword) ?? d.routerPassword
         routerSyncIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .routerSyncIntervalSeconds) ?? d.routerSyncIntervalSeconds
         weakSignalThresholdDbm = try c.decodeIfPresent(Int.self, forKey: .weakSignalThresholdDbm) ?? d.weakSignalThresholdDbm

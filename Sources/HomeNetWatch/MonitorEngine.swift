@@ -124,19 +124,59 @@ final class MonitorEngine: ObservableObject {
         routerTask = nil
     }
 
+    func detectCurrentNetwork() async -> (gatewayIP: String?, gatewayMAC: String?) {
+        let route = await NetworkProber.fetchDefaultRoute()
+        guard let gw = route.gateway, !gw.isEmpty else { return (nil, nil) }
+        _ = await NetworkProber.ping(host: gw, isIPv6: false, count: 1)
+        let arp = await NetworkProber.fetchARPTable()
+        return (gw, arp[gw])
+    }
+
+    func buildNodesFromDiscovery(gatewayIP: String, gatewayMAC: String, telemetry: RouterTelemetry?) -> [MonitoredNode] {
+        var list: [MonitoredNode] = []
+        let gwTitle = telemetry?.routerModel.isEmpty == false ? telemetry!.routerModel : "主路由 (Gateway)"
+        list.append(MonitoredNode(name: gwTitle, host: gatewayIP, expectedMAC: gatewayMAC, role: .gateway))
+
+        if let meshes = telemetry?.meshNodes, !meshes.isEmpty {
+            var seenMACs: Set<String> = []
+            for m in meshes {
+                let ip = m.ip.isEmpty || m.ip == gatewayIP ? "" : m.ip
+                if !m.mac.isEmpty && seenMACs.contains(m.mac) { continue }
+                if !m.mac.isEmpty { seenMACs.insert(m.mac) }
+                let hostVal = ip.isEmpty ? m.ip : ip
+                guard !hostVal.isEmpty else { continue }
+                list.append(MonitoredNode(
+                    name: "\(m.name) · 副路由",
+                    host: hostVal,
+                    expectedMAC: m.mac,
+                    role: .meshAP
+                ))
+            }
+        }
+
+        // Always append standard WAN probes
+        list.append(MonitoredNode(name: "阿里 DNS (IPv4)", host: "223.5.5.5", role: .wanIPv4))
+        list.append(MonitoredNode(name: "腾讯 DNSPod", host: "119.29.29.29", role: .wanIPv4))
+        list.append(MonitoredNode(name: "阿里 IPv6", host: "2400:3200::1", role: .wanIPv6))
+        return list
+    }
+
     func saveConfig(_ newConfig: AppConfig) {
-        let intervalChanged = newConfig.fastIntervalSeconds != config.fastIntervalSeconds
-            || newConfig.deepIntervalMinutes != config.deepIntervalMinutes
-            || newConfig.routerSyncIntervalSeconds != config.routerSyncIntervalSeconds
-            || newConfig.routerSyncEnabled != config.routerSyncEnabled
-        self.config = newConfig
-        ConfigStore.shared.saveConfig(newConfig)
+        var cfg = newConfig
+        cfg.hasCompletedOnboarding = true
+        cfg.routerHost = AppConfig.normalizeRouterHost(cfg.routerHost)
+        let intervalChanged = cfg.fastIntervalSeconds != config.fastIntervalSeconds
+            || cfg.deepIntervalMinutes != config.deepIntervalMinutes
+            || cfg.routerSyncIntervalSeconds != config.routerSyncIntervalSeconds
+            || cfg.routerSyncEnabled != config.routerSyncEnabled
+        self.config = cfg
+        ConfigStore.shared.saveConfig(cfg)
         if intervalChanged {
             startLoops()
         }
         Task {
             await runFastCheck()
-            if newConfig.routerSyncEnabled {
+            if cfg.routerSyncEnabled {
                 await syncRouterTelemetry()
             }
         }
@@ -157,7 +197,8 @@ final class MonitorEngine: ObservableObject {
         defer { isSyncingRouter = false }
 
         let result = await ZTERouterClient.fetchTelemetry(
-            gatewayIP: config.gatewayIP,
+            gatewayIP: config.effectiveRouterHost,
+            username: config.routerUsername,
             password: config.routerPassword
         )
         switch result {
@@ -236,7 +277,8 @@ final class MonitorEngine: ObservableObject {
         defer { kickingDeviceMACs.remove(device.mac) }
 
         let (ok, msg) = await ZTERouterClient.kickDeviceToRoam(
-            gatewayIP: config.gatewayIP,
+            gatewayIP: config.effectiveRouterHost,
+            username: config.routerUsername,
             password: config.routerPassword,
             targetMAC: device.mac,
             holdSeconds: 4.0
@@ -264,7 +306,8 @@ final class MonitorEngine: ObservableObject {
 
         let cfg = MeshRoamConfig(roam24G: roam24G, roam5G: roam5G, forceKickEnabled: forceKick)
         let (ok, msg) = await ZTERouterClient.updateMeshRoamConfig(
-            gatewayIP: config.gatewayIP,
+            gatewayIP: config.effectiveRouterHost,
+            username: config.routerUsername,
             password: config.routerPassword,
             config: cfg
         )
