@@ -8,6 +8,23 @@
 
 ---
 
+## 效果预览
+
+> 以下截图均使用脱敏示例数据渲染自 `v1.3.0` 原生 macOS 界面：
+
+### 实时总览（全屋路由拓扑 · PoE 功耗 · 外网探测 · 延迟趋势）
+![实时总览](docs/screenshots/overview.png)
+
+### 全屋接入设备与信号强度（弱信号预警 · 一键踢出重选 · 漫游策略直调）
+![接入设备与信号强度](docs/screenshots/devices.png)
+
+### 首次启动快速配置向导（自动识别网关/MAC · 一键发现副路由）
+<p align="center">
+  <img src="docs/screenshots/onboarding.png" alt="首次启动快速配置向导" width="660" />
+</p>
+
+---
+
 ## 核心特性
 
 - **菜单栏常驻 + 原生可视化主控台**

@@ -19,6 +19,7 @@ final class OnboardingFormState: ObservableObject {
 struct OnboardingView: View {
     @ObservedObject var engine: MonitorEngine
     @StateObject private var form = OnboardingFormState()
+    var autoDetectOnAppear: Bool = true
     var onComplete: () -> Void
 
     var body: some View {
@@ -181,7 +182,9 @@ struct OnboardingView: View {
                 form.routerAddress = engine.config.routerHost.isEmpty ? engine.config.gatewayIP : engine.config.routerHost
                 form.routerUsername = engine.config.routerUsername
                 form.routerPassword = engine.config.routerPassword
-                Task { await runAutoDetect() }
+                if autoDetectOnAppear {
+                    Task { await runAutoDetect() }
+                }
             }
         }
     }

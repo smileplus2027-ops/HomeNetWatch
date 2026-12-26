@@ -925,6 +925,7 @@ struct DevicesTabView: View {
                     KPICard(title: "弱信号预警 (≤\(engine.config.weakSignalThresholdDbm)dBm)", value: "\(weakCount) 台", subtitle: weakCount == 0 ? "所有终端信号良好" : "建议检查对应房间节点", icon: "wifi.exclamationmark", tint: weakCount == 0 ? .green : .orange)
                     KPICard(title: "PoE 总供电", value: totalPoEWattageText, subtitle: "\(engine.routerTelemetry?.poePorts.count ?? 0) 个 2.5G PoE 口", icon: "bolt.fill", tint: .indigo)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20)
             }
 
