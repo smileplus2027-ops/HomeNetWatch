@@ -31,6 +31,13 @@ final class MonitorEngine: ObservableObject {
     private var weakSignalStartTimes: [String: Date] = [:]
     private var wasARPConflict: Bool = false
     private var lastMTUPassed: Bool = true
+    private var isSystemSleeping: Bool = false
+    private var wakeQuietUntil: Date = .distantPast
+    private var currentChartSegment: Int = 0
+    private var lastSampleTimestamp: Date? = nil
+    private var lastLoopWallClock: Date = Date()
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     init() {
         let loaded = ConfigStore.shared.loadConfig()
@@ -50,7 +57,31 @@ final class MonitorEngine: ObservableObject {
             )
         }
         AlertManager.shared.requestNotificationPermission()
+        registerSleepWakeObservers()
         startLoops()
+    }
+
+    private func registerSleepWakeObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        sleepObserver = nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isSystemSleeping = true
+                self.currentChartSegment += 1
+            }
+        }
+        wakeObserver = nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isSystemSleeping = false
+                self.wakeQuietUntil = Date().addingTimeInterval(15)
+                self.currentChartSegment += 1
+            }
+        }
+    }
+
+    private var isInSleepOrWakeQuietWindow: Bool {
+        isSystemSleeping || Date() < wakeQuietUntil
     }
 
     var overallHealth: HealthLevel {
@@ -80,13 +111,23 @@ final class MonitorEngine: ObservableObject {
 
     func startLoops() {
         stopLoops()
+        lastLoopWallClock = Date()
         fastTask = Task { [weak self] in
             guard let self else { return }
             while !Task.isCancelled {
-                if !self.isPaused {
+                let interval = max(3, self.config.fastIntervalSeconds)
+                let wallNow = Date()
+                // Detect DarkWake / system sleep clock jump even if workspace notification was deferred
+                let gapThreshold = Double(max(75, interval * 4))
+                if wallNow.timeIntervalSince(self.lastLoopWallClock) > gapThreshold {
+                    self.currentChartSegment += 1
+                    self.wakeQuietUntil = wallNow.addingTimeInterval(15)
+                }
+                self.lastLoopWallClock = wallNow
+
+                if !self.isPaused && !self.isInSleepOrWakeQuietWindow {
                     await self.runFastCheck()
                 }
-                let interval = max(3, self.config.fastIntervalSeconds)
                 try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000_000)
             }
         }
@@ -95,7 +136,7 @@ final class MonitorEngine: ObservableObject {
             // Wait 2s after launch so fast check populates first
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             while !Task.isCancelled {
-                if !self.isPaused {
+                if !self.isPaused && !self.isInSleepOrWakeQuietWindow {
                     await self.runDeepAudit()
                 }
                 let mins = max(1, self.config.deepIntervalMinutes)
@@ -106,7 +147,7 @@ final class MonitorEngine: ObservableObject {
             guard let self else { return }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             while !Task.isCancelled {
-                if !self.isPaused && self.config.routerSyncEnabled {
+                if !self.isPaused && self.config.routerSyncEnabled && !self.isInSleepOrWakeQuietWindow {
                     await self.syncRouterTelemetry()
                 }
                 let sec = max(15, self.config.routerSyncIntervalSeconds)
@@ -402,6 +443,12 @@ final class MonitorEngine: ObservableObject {
         self.arpGuard = arpResult
 
         let now = Date()
+        // If there was a gap > 2 minutes since previous sample (sleep / pause), start a new line segment so chart does not connect across gap
+        let maxGapSeconds = Double(max(120, currentConfig.fastIntervalSeconds * 5))
+        if let prev = lastSampleTimestamp, now.timeIntervalSince(prev) > maxGapSeconds {
+            currentChartSegment += 1
+        }
+        lastSampleTimestamp = now
         var updatedStatuses: [NodeStatus] = []
 
         for (node, metrics) in pingResults {
@@ -433,7 +480,7 @@ final class MonitorEngine: ObservableObject {
                     return nil
                 }()
                 if let sName = seriesName {
-                    latencyHistory.append(LatencySample(timestamp: now, series: sName, latencyMs: ms))
+                    latencyHistory.append(LatencySample(timestamp: now, series: sName, segmentId: currentChartSegment, latencyMs: ms))
                 }
             }
 

@@ -234,7 +234,12 @@ struct LatencySample: Identifiable, Sendable {
     var id: UUID = UUID()
     var timestamp: Date
     var series: String
+    var segmentId: Int = 0
     var latencyMs: Double
+
+    var chartSeriesKey: String {
+        "\(series)#\(segmentId)"
+    }
 }
 
 struct WiFiSnapshot: Sendable {

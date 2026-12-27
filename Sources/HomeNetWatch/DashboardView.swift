@@ -294,10 +294,11 @@ struct OverviewTabView: View {
                         Chart(engine.latencyHistory) { sample in
                             LineMark(
                                 x: .value("时间", sample.timestamp),
-                                y: .value("延迟 (ms)", sample.latencyMs)
+                                y: .value("延迟 (ms)", sample.latencyMs),
+                                series: .value("分段", sample.chartSeriesKey)
                             )
                             .foregroundStyle(by: .value("链路", sample.series))
-                            .interpolationMethod(.monotone)
+                            .interpolationMethod(.linear)
                         }
                         .chartYAxisLabel("ms")
                         .chartLegend(position: .top, alignment: .leading)

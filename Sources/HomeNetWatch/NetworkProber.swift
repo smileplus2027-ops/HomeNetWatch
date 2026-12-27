@@ -179,10 +179,10 @@ enum NetworkProber {
     }
 
     static func checkMTU(target: String = "223.5.5.5") async -> (passed1492: Bool, maxMTU: Int?) {
-        // Test 1464 (MTU 1492), then 1452 (MTU 1480), then 1420 (MTU 1448)
+        // Send 3 packets per candidate (macOS ping exits 0 if >=1 reply received) to prevent single-packet transient false alarms
         let candidates: [(payload: Int, mtu: Int)] = [(1464, 1492), (1452, 1480), (1420, 1448)]
         for c in candidates {
-            let res = await ShellRunner.run("/sbin/ping", args: ["-c", "1", "-t", "2", "-D", "-s", "\(c.payload)", target], timeoutSeconds: 3.5)
+            let res = await ShellRunner.run("/sbin/ping", args: ["-c", "3", "-i", "0.25", "-t", "2", "-D", "-s", "\(c.payload)", target], timeoutSeconds: 5.0)
             if res.exitCode == 0 {
                 return (c.mtu >= 1492, c.mtu)
             }
