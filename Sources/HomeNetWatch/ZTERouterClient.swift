@@ -535,22 +535,22 @@ enum ZTERouterClient {
             return (false, "登录主路由失败")
         }
 
-        func fetchACLMode() async -> (mode: String?, token: String?) {
+        func fetchACLMode(on sess: URLSession) async -> (ok: Bool, mode: String?, token: String?) {
             guard let url = URL(string: "/?_type=vuejsonData&_tag=aclmode_data&_=\(Int(Date().timeIntervalSince1970 * 1000))", relativeTo: baseURL),
-                  let (data, _) = try? await session.data(from: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return (nil, nil)
+                  let (data, _) = try? await sess.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tok = json["_sessionToken"] as? String, !tok.isEmpty,
+                  let dataObj = json["data"] as? [String: Any],
+                  let list = dataObj["OBJ_ACCESSCONTROL_ID"] as? [[String: Any]] else {
+                return (false, nil, nil)
             }
-            let tok = json["_sessionToken"] as? String
-            let dataObj = json["data"] as? [String: Any]
-            let list = (dataObj?["OBJ_ACCESSCONTROL_ID"] as? [[String: Any]]) ?? []
             let mode = list.first?["AccControlMode"] as? String
-            return (mode, tok)
+            return (true, mode, tok)
         }
 
-        func setACLMode(_ mode: String) async -> Bool {
-            let state = await fetchACLMode()
-            guard let tok = state.token,
+        func setACLMode(_ mode: String, on sess: URLSession) async -> Bool {
+            let state = await fetchACLMode(on: sess)
+            guard state.ok, let tok = state.token,
                   let url = URL(string: "/?_type=vuejsonData&_tag=aclmode_data", relativeTo: baseURL) else {
                 return false
             }
@@ -558,7 +558,7 @@ enum ZTERouterClient {
             req.httpMethod = "POST"
             req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
             req.httpBody = "IF_ACTION=Apply&AccControlMode=\(mode)&_sessionTOKEN=\(tok)".data(using: .utf8)
-            guard let (data, _) = try? await session.data(for: req),
+            guard let (data, _) = try? await sess.data(for: req),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return false
             }
@@ -566,43 +566,47 @@ enum ZTERouterClient {
             return code == "0" || (json["errPara"] as? String) == "SUCC"
         }
 
-        func fetchACLState() async -> (token: String?, matchingInstIDs: [String]) {
+        func fetchACLState(on sess: URLSession) async -> (ok: Bool, token: String?, matchingInstIDs: [String]) {
             guard let url = URL(string: "/?_type=vuejsonData&_tag=aclrule_data&_=\(Int(Date().timeIntervalSince1970 * 1000))", relativeTo: baseURL),
-                  let (data, _) = try? await session.data(from: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return (nil, [])
+                  let (data, _) = try? await sess.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tok = json["_sessionToken"] as? String, !tok.isEmpty,
+                  let dataObj = json["data"] as? [String: Any],
+                  let list = dataObj["OBJ_ACLCFG_ID"] as? [[String: Any]] else {
+                return (false, nil, [])
             }
-            let tok = json["_sessionToken"] as? String
-            let dataObj = json["data"] as? [String: Any]
-            let list = (dataObj?["OBJ_ACLCFG_ID"] as? [[String: Any]]) ?? []
             let ids = list.compactMap { item -> String? in
                 let macStr = (item["MACAddress"] as? String) ?? ""
                 guard MACNormalizer.normalize(macStr) == normMAC else { return nil }
                 return item["_InstID"] as? String
             }
-            return (tok, ids)
+            return (true, tok, ids)
         }
 
         // 0. Inspect current AccControlMode (0=Off, 1=Blacklist, 2=Whitelist)
-        let modeInfo = await fetchACLMode()
-        let originalMode = modeInfo.mode ?? "0"
+        var activeSession = session
+        let modeInfo = await fetchACLMode(on: activeSession)
+        guard modeInfo.ok, let originalMode = modeInfo.mode else {
+            await logout(session: activeSession, baseURL: baseURL)
+            return (false, "读取主路由防蹭网模式失败，已安全中止")
+        }
         if originalMode == "2" {
-            await logout(session: session, baseURL: baseURL)
+            await logout(session: activeSession, baseURL: baseURL)
             return (false, "主路由当前处于白名单模式，为避免影响其他设备已取消黑名单踢出")
         }
 
         // Temporarily enable Blacklist mode (1) if it was off (0) so Deauth + Ban actually take effect
         var enabledTempMode = false
         if originalMode != "1" {
-            enabledTempMode = await setACLMode("1")
+            enabledTempMode = await setACLMode("1", on: activeSession)
             try? await Task.sleep(nanoseconds: 350_000_000)
         }
 
         // 1. Add Ban + DELAUTH rule to immediately send 802.11 Deauth frame and kick client off sticky AP
-        let initial = await fetchACLState()
-        guard let applyToken = initial.token else {
-            if enabledTempMode { _ = await setACLMode(originalMode) }
-            await logout(session: session, baseURL: baseURL)
+        let initial = await fetchACLState(on: activeSession)
+        guard initial.ok, let applyToken = initial.token else {
+            if enabledTempMode { _ = await setACLMode(originalMode, on: activeSession) }
+            await logout(session: activeSession, baseURL: baseURL)
             return (false, "获取路由器会话令牌失败")
         }
 
@@ -613,56 +617,134 @@ enum ZTERouterClient {
             let encodedMAC = normMAC.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? normMAC
             let body = "_InstID=-1&IF_ACTION=Apply&ACLPolicy=Ban&Name=\(encodedMAC)&MACAddress=\(encodedMAC)&Interface=DEV.WIFI.AP1&ACTION_TYPE=DELAUTH&_sessionTOKEN=\(applyToken)"
             req.httpBody = body.data(using: .utf8)
-            _ = try? await session.data(for: req)
+            _ = try? await activeSession.data(for: req)
         }
 
         // 2. Hold briefly so client drops sticky AP, clears BSSID cache, and starts a fresh multi-AP scan
         try? await Task.sleep(nanoseconds: UInt64(holdSeconds * 1_000_000_000))
 
-        // 3. Always delete matching ACL rule(s) with up to 3 retries so device is NEVER left blacklisted
+        // 3. Delete matching ACL rule(s) with strict ok-verification AND automatic fresh re-login if session expired!
         var cleared = false
-        for _ in 0..<3 {
-            let state = await fetchACLState()
+        for attempt in 0..<4 {
+            var state = await fetchACLState(on: activeSession)
+            if !state.ok {
+                // Session was expired or interrupted: re-login cleanly to guarantee unblock!
+                await logout(session: activeSession, baseURL: baseURL)
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if case .success(let (newSess, _, _)) = await createLoggedInSession(gatewayIP: gatewayIP, username: username, password: password) {
+                    activeSession = newSess
+                    state = await fetchACLState(on: activeSession)
+                }
+            }
+            guard state.ok else {
+                try? await Task.sleep(nanoseconds: UInt64(500 + attempt * 300) * 1_000_000)
+                continue
+            }
             if state.matchingInstIDs.isEmpty {
                 cleared = true
                 break
             }
             guard let delToken = state.token,
                   let url = URL(string: "/?_type=vuejsonData&_tag=aclrule_data", relativeTo: baseURL) else {
-                try? await Task.sleep(nanoseconds: 500_000_000)
                 continue
             }
+            var curTok = delToken
             for instID in state.matchingInstIDs {
                 var req = URLRequest(url: url)
                 req.httpMethod = "POST"
                 req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
                 let encID = instID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? instID
-                req.httpBody = "IF_ACTION=Delete&_InstID=\(encID)&_sessionTOKEN=\(delToken)".data(using: .utf8)
-                _ = try? await session.data(for: req)
+                req.httpBody = "IF_ACTION=Delete&_InstID=\(encID)&_sessionTOKEN=\(curTok)".data(using: .utf8)
+                if let (delData, _) = try? await activeSession.data(for: req),
+                   let delJSON = try? JSONSerialization.jsonObject(with: delData) as? [String: Any],
+                   let nextTok = delJSON["_sessionToken"] as? String, !nextTok.isEmpty {
+                    curTok = nextTok
+                }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
-            let verify = await fetchACLState()
-            if verify.matchingInstIDs.isEmpty {
+            let verify = await fetchACLState(on: activeSession)
+            if verify.ok && verify.matchingInstIDs.isEmpty {
                 cleared = true
                 break
             }
         }
 
-        // 4. Restore original AccControlMode (e.g., back to "0")
+        // 4. Always restore original AccControlMode (e.g., back to "0") and verify!
+        var modeRestored = !enabledTempMode
         if enabledTempMode {
-            for _ in 0..<2 {
-                if await setACLMode(originalMode) { break }
-                try? await Task.sleep(nanoseconds: 300_000_000)
+            for _ in 0..<3 {
+                _ = await setACLMode(originalMode, on: activeSession)
+                let check = await fetchACLMode(on: activeSession)
+                if check.ok && check.mode == originalMode {
+                    modeRestored = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 350_000_000)
             }
         }
 
-        await logout(session: session, baseURL: baseURL)
+        await logout(session: activeSession, baseURL: baseURL)
 
-        if cleared {
-            return (true, "已临时开启黑名单并发送 Deauth 真踢断，\(Int(holdSeconds)) 秒后已自动解封并还原设置，设备正在重连近端节点")
+        if cleared && modeRestored {
+            return (true, "已真踢断并在 \(Int(holdSeconds)) 秒后确认清空黑名单且还原防蹭网模式，设备正在重连近端节点")
         } else {
-            return (false, "已触发踢出，但解封确认超时，请登录主路由「接入设备 → 黑名单」确认该 MAC 已移除")
+            return (false, "已触发踢出，但自动解封/还原校验未完全通过，请点「清空黑名单」或检查路由器「防无线蹭网」")
         }
+    }
+
+    /// Emergency one-click helper: removes all Ban rules and turns off Blacklist mode (AccControlMode=0).
+    static func clearAllBlacklist(gatewayIP: String, username: String = "admin", password: String) async -> (Bool, String) {
+        let loginRes = await createLoggedInSession(gatewayIP: gatewayIP, username: username, password: password)
+        guard case .success(let (session, baseURL, _)) = loginRes else {
+            if case .failure(let err) = loginRes { return (false, err.localizedDescription) }
+            return (false, "登录主路由失败")
+        }
+        guard let ruleURL = URL(string: "/?_type=vuejsonData&_tag=aclrule_data&_=\(Int(Date().timeIntervalSince1970 * 1000))", relativeTo: baseURL),
+              let postRuleURL = URL(string: "/?_type=vuejsonData&_tag=aclrule_data", relativeTo: baseURL),
+              let modeURL = URL(string: "/?_type=vuejsonData&_tag=aclmode_data&_=\(Int(Date().timeIntervalSince1970 * 1000))", relativeTo: baseURL),
+              let postModeURL = URL(string: "/?_type=vuejsonData&_tag=aclmode_data", relativeTo: baseURL) else {
+            await logout(session: session, baseURL: baseURL)
+            return (false, "路由器地址无效")
+        }
+
+        var deletedCount = 0
+        if let (data, _) = try? await session.data(from: ruleURL),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           var tok = json["_sessionToken"] as? String,
+           let dataObj = json["data"] as? [String: Any],
+           let list = dataObj["OBJ_ACLCFG_ID"] as? [[String: Any]] {
+            for item in list {
+                guard (item["ACLPolicy"] as? String) == "Ban",
+                      let instID = item["_InstID"] as? String else { continue }
+                var req = URLRequest(url: postRuleURL)
+                req.httpMethod = "POST"
+                req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+                let encID = instID.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? instID
+                req.httpBody = "IF_ACTION=Delete&_InstID=\(encID)&_sessionTOKEN=\(tok)".data(using: .utf8)
+                if let (d, _) = try? await session.data(for: req),
+                   let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                   let nt = j["_sessionToken"] as? String, !nt.isEmpty {
+                    tok = nt
+                }
+                deletedCount += 1
+            }
+        }
+
+        if let (mData, _) = try? await session.data(from: modeURL),
+           let mJSON = try? JSONSerialization.jsonObject(with: mData) as? [String: Any],
+           let mTok = mJSON["_sessionToken"] as? String,
+           let mObj = mJSON["data"] as? [String: Any],
+           let mList = mObj["OBJ_ACCESSCONTROL_ID"] as? [[String: Any]],
+           (mList.first?["AccControlMode"] as? String) == "1" {
+            var req = URLRequest(url: postModeURL)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = "IF_ACTION=Apply&AccControlMode=0&_sessionTOKEN=\(mTok)".data(using: .utf8)
+            _ = try? await session.data(for: req)
+        }
+
+        await logout(session: session, baseURL: baseURL)
+        return (true, "已清空 \(deletedCount) 条黑名单规则并关闭黑名单拦截模式")
     }
 
     private static func sha256Hex(_ input: String) -> String {

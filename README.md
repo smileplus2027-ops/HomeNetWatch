@@ -53,7 +53,7 @@
 
 ## 快速安装（推荐 · 无需编译，开箱即用）
 
-1. 前往 [GitHub Releases](https://github.com/smileplus2027-ops/HomeNetWatch/releases/latest) 下载最新的 `HomeNetWatch-v1.3.2-arm64.zip`；
+1. 前往 [GitHub Releases](https://github.com/smileplus2027-ops/HomeNetWatch/releases/latest) 下载最新的 `HomeNetWatch-v1.3.3-arm64.zip`；
 2. 解压后将 **`HomeNetWatch.app`** 拖入 **`/Applications`（应用程序）**；
 3. 因个人开源项目未做 Apple 付费公证，首次运行前在终端执行一次放行命令：
    ```bash

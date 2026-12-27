@@ -57,9 +57,9 @@ cat > "${APP_STAGE}/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.2</string>
+    <string>1.3.3</string>
     <key>CFBundleVersion</key>
-    <string>9</string>
+    <string>10</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>NSLocalNetworkUsageDescription</key>

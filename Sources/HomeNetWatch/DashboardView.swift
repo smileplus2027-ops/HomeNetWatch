@@ -891,6 +891,17 @@ struct DevicesTabView: View {
                 Spacer()
 
                 Button {
+                    Task { await engine.emergencyClearBlacklist() }
+                } label: {
+                    Text("清空黑名单")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(engine.isUpdatingRoamConfig || !engine.config.routerSyncEnabled)
+                .help("安全兜底：一键移除主路由所有黑名单规则并关闭黑名单拦截")
+
+                Button {
                     Task {
                         await engine.applyRouterRoamConfig(
                             roam24G: filter.roam24G,

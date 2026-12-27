@@ -224,7 +224,8 @@ final class MonitorEngine: ObservableObject {
     }
 
     func syncRouterTelemetry() async {
-        guard !isSyncingRouter else { return }
+        // Never collide with an active router write session (kick / roam update) because ZTE only allows 1 admin session at a time!
+        guard !isSyncingRouter && kickingDeviceMACs.isEmpty && !isUpdatingRoamConfig else { return }
         guard config.routerSyncEnabled else {
             routerSyncStatus = "已关闭自动同步"
             return
@@ -313,6 +314,12 @@ final class MonitorEngine: ObservableObject {
             return
         }
         guard !device.mac.isEmpty, !kickingDeviceMACs.contains(device.mac) else { return }
+        // Wait briefly if a background telemetry poll is mid-flight so we never collide on ZTE's single admin session
+        var waited = 0
+        while isSyncingRouter && waited < 15 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            waited += 1
+        }
         kickingDeviceMACs.insert(device.mac)
         roamActionMessage = "正在临时启用黑名单对「\(device.name)」发送真踢断（约 5 秒后自动解封并还原）…"
         defer { kickingDeviceMACs.remove(device.mac) }
@@ -333,10 +340,32 @@ final class MonitorEngine: ObservableObject {
             notify: false
         )
         if ok {
-            // Wait a few seconds for phone to reconnect, then refresh device list
+            // Release kick lock before syncing telemetry after reconnect
+            kickingDeviceMACs.remove(device.mac)
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             await syncRouterTelemetry()
         }
+    }
+
+    func emergencyClearBlacklist() async {
+        guard !isUpdatingRoamConfig else { return }
+        isUpdatingRoamConfig = true
+        roamActionMessage = "正在清空主路由全部黑名单规则并关闭黑名单拦截…"
+        defer { isUpdatingRoamConfig = false }
+
+        let (ok, msg) = await ZTERouterClient.clearAllBlacklist(
+            gatewayIP: config.effectiveRouterHost,
+            username: config.routerUsername,
+            password: config.routerPassword
+        )
+        roamActionMessage = ok ? "✓ \(msg)" : "✗ \(msg)"
+        appendEvent(
+            severity: ok ? .info : .warning,
+            category: "安全解封",
+            title: ok ? "已清空主路由黑名单" : "清空黑名单失败",
+            detail: msg,
+            notify: false
+        )
     }
 
     func applyRouterRoamConfig(roam24G: Int, roam5G: Int, forceKick: Bool) async {
