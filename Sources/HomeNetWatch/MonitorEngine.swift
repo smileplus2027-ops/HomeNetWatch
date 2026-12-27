@@ -314,7 +314,7 @@ final class MonitorEngine: ObservableObject {
         }
         guard !device.mac.isEmpty, !kickingDeviceMACs.contains(device.mac) else { return }
         kickingDeviceMACs.insert(device.mac)
-        roamActionMessage = "正在通过主路由对「\(device.name)」发送 Deauth 踢出重选（约 4 秒后自动解封）…"
+        roamActionMessage = "正在临时启用黑名单对「\(device.name)」发送真踢断（约 5 秒后自动解封并还原）…"
         defer { kickingDeviceMACs.remove(device.mac) }
 
         let (ok, msg) = await ZTERouterClient.kickDeviceToRoam(
@@ -322,7 +322,7 @@ final class MonitorEngine: ObservableObject {
             username: config.routerUsername,
             password: config.routerPassword,
             targetMAC: device.mac,
-            holdSeconds: 4.0
+            holdSeconds: 5.0
         )
         roamActionMessage = ok ? "✓ \(device.name)：\(msg)" : "✗ \(device.name)：\(msg)"
         appendEvent(

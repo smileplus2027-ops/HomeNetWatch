@@ -523,9 +523,9 @@ enum ZTERouterClient {
         return (ok, msg)
     }
 
-    // MARK: - Force Client Deauth Kick & Auto-Unblock (4s hold)
+    // MARK: - Force Client Deauth Kick & Auto-Unblock (temporarily enables AccControlMode=1 if off, then restores)
 
-    static func kickDeviceToRoam(gatewayIP: String, username: String = "admin", password: String, targetMAC: String, holdSeconds: Double = 4.0) async -> (Bool, String) {
+    static func kickDeviceToRoam(gatewayIP: String, username: String = "admin", password: String, targetMAC: String, holdSeconds: Double = 5.0) async -> (Bool, String) {
         guard let normMAC = MACNormalizer.normalize(targetMAC) else {
             return (false, "目标设备 MAC 格式无效")
         }
@@ -533,6 +533,37 @@ enum ZTERouterClient {
         guard case .success(let (session, baseURL, _)) = loginRes else {
             if case .failure(let err) = loginRes { return (false, err.localizedDescription) }
             return (false, "登录主路由失败")
+        }
+
+        func fetchACLMode() async -> (mode: String?, token: String?) {
+            guard let url = URL(string: "/?_type=vuejsonData&_tag=aclmode_data&_=\(Int(Date().timeIntervalSince1970 * 1000))", relativeTo: baseURL),
+                  let (data, _) = try? await session.data(from: url),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return (nil, nil)
+            }
+            let tok = json["_sessionToken"] as? String
+            let dataObj = json["data"] as? [String: Any]
+            let list = (dataObj?["OBJ_ACCESSCONTROL_ID"] as? [[String: Any]]) ?? []
+            let mode = list.first?["AccControlMode"] as? String
+            return (mode, tok)
+        }
+
+        func setACLMode(_ mode: String) async -> Bool {
+            let state = await fetchACLMode()
+            guard let tok = state.token,
+                  let url = URL(string: "/?_type=vuejsonData&_tag=aclmode_data", relativeTo: baseURL) else {
+                return false
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = "IF_ACTION=Apply&AccControlMode=\(mode)&_sessionTOKEN=\(tok)".data(using: .utf8)
+            guard let (data, _) = try? await session.data(for: req),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return false
+            }
+            let code = (json["code"] as? String) ?? "\(json["code"] ?? "")"
+            return code == "0" || (json["errPara"] as? String) == "SUCC"
         }
 
         func fetchACLState() async -> (token: String?, matchingInstIDs: [String]) {
@@ -552,9 +583,25 @@ enum ZTERouterClient {
             return (tok, ids)
         }
 
-        // 1. Add Ban + DELAUTH rule to immediately send 802.11 Deauth frame
+        // 0. Inspect current AccControlMode (0=Off, 1=Blacklist, 2=Whitelist)
+        let modeInfo = await fetchACLMode()
+        let originalMode = modeInfo.mode ?? "0"
+        if originalMode == "2" {
+            await logout(session: session, baseURL: baseURL)
+            return (false, "主路由当前处于白名单模式，为避免影响其他设备已取消黑名单踢出")
+        }
+
+        // Temporarily enable Blacklist mode (1) if it was off (0) so Deauth + Ban actually take effect
+        var enabledTempMode = false
+        if originalMode != "1" {
+            enabledTempMode = await setACLMode("1")
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+
+        // 1. Add Ban + DELAUTH rule to immediately send 802.11 Deauth frame and kick client off sticky AP
         let initial = await fetchACLState()
         guard let applyToken = initial.token else {
+            if enabledTempMode { _ = await setACLMode(originalMode) }
             await logout(session: session, baseURL: baseURL)
             return (false, "获取路由器会话令牌失败")
         }
@@ -569,7 +616,7 @@ enum ZTERouterClient {
             _ = try? await session.data(for: req)
         }
 
-        // 2. Hold briefly so client drops sticky AP and clears association state
+        // 2. Hold briefly so client drops sticky AP, clears BSSID cache, and starts a fresh multi-AP scan
         try? await Task.sleep(nanoseconds: UInt64(holdSeconds * 1_000_000_000))
 
         // 3. Always delete matching ACL rule(s) with up to 3 retries so device is NEVER left blacklisted
@@ -601,10 +648,18 @@ enum ZTERouterClient {
             }
         }
 
+        // 4. Restore original AccControlMode (e.g., back to "0")
+        if enabledTempMode {
+            for _ in 0..<2 {
+                if await setACLMode(originalMode) { break }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+
         await logout(session: session, baseURL: baseURL)
 
         if cleared {
-            return (true, "已触发 Deauth 踢出并在 \(Int(holdSeconds)) 秒后自动解封，设备正在重新扫描并接入近端节点")
+            return (true, "已临时开启黑名单并发送 Deauth 真踢断，\(Int(holdSeconds)) 秒后已自动解封并还原设置，设备正在重连近端节点")
         } else {
             return (false, "已触发踢出，但解封确认超时，请登录主路由「接入设备 → 黑名单」确认该 MAC 已移除")
         }
